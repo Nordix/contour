@@ -243,3 +243,60 @@ func parseGRPCWebResponse(body []byte) grpcWebResponse {
 
 	return response
 }
+
+func testGRPCClientSideWRR(namespace string) {
+	Specify("requests to a gRPC service with envoy client side WRR work without weights", func() {
+		t := f.T()
+
+		e2e.StartLocalGRPCEchoService(GinkgoT(), f.Client, namespace, "grpc-echo")
+
+		p := &contour_v1.HTTPProxy{
+			ObjectMeta: meta_v1.ObjectMeta{
+				Namespace: namespace,
+				Name:      "grpc-cswrr",
+			},
+			Spec: contour_v1.HTTPProxySpec{
+				VirtualHost: &contour_v1.VirtualHost{
+					Fqdn: "grpc-cswrr.projectcontour.io",
+				},
+				Routes: []contour_v1.Route{
+					{
+						Services: []contour_v1.Service{
+							{
+								Name:     "grpc-echo",
+								Port:     9000,
+								Protocol: ptr.To("h2c"),
+							},
+						},
+						LoadBalancerPolicy: &contour_v1.LoadBalancerPolicy{
+							Strategy:                           "ClientSideWeightedRoundRobin",
+							ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{},
+						},
+					},
+				},
+			},
+		}
+		require.True(f.T(), f.CreateHTTPProxyAndWaitFor(p, e2e.HTTPProxyValid))
+
+		addr := strings.TrimPrefix(f.HTTP.HTTPURLBase, "http://")
+		conn, err := grpc.NewClient(addr,
+			grpc.WithAuthority(p.Spec.VirtualHost.Fqdn),
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		)
+		require.NoError(t, err)
+		defer conn.Close()
+
+		// Poll until success: Envoy may still serve config from a previous spec.
+		var resp wrapperspb.StringValue
+		var lastErr error
+		ok := assert.Eventually(t, func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			resp.Reset()
+			lastErr = conn.Invoke(ctx, "/contourecho.Echo/Ping", &emptypb.Empty{}, &resp)
+			return lastErr == nil && resp.Value == "pong"
+		}, 60*time.Second, 100*time.Millisecond)
+		require.NoErrorf(t, lastErr, "gRPC ping never succeeded, last error code %s", status.Code(lastErr))
+		require.True(t, ok)
+	})
+}
