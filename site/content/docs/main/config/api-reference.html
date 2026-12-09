@@ -801,6 +801,41 @@ bool
 </tr>
 </tbody>
 </table>
+<h3 id="projectcontour.io/v1.ClientSideWeightedRoundRobinOOBPolicy">ClientSideWeightedRoundRobinOOBPolicy
+</h3>
+<p>
+(<em>Appears on:</em>
+<a href="#projectcontour.io/v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy">LoadBalancerPolicyClientSideWeightedRoundRobinPolicy</a>)
+</p>
+<p>
+<p>ClientSideWeightedRoundRobinOOBPolicy configures out-of-band load reporting
+for the <code>ClientSideWeightedRoundRobin</code> load balancing strategy.</p>
+</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="white-space:nowrap">
+<code>reportingPeriod</code>
+<br>
+<em>
+string
+</em>
+</td>
+<td>
+<em>(Optional)</em>
+<p>ReportingPeriod is how often endpoints are asked to send load reports.
+Duration is expressed in the Go <a href="https://godoc.org/time#ParseDuration">Duration format</a>.
+If not specified, the default is 10s.</p>
+</td>
+</tr>
+</tbody>
+</table>
 <h3 id="projectcontour.io/v1.CookieDomainRewrite">CookieDomainRewrite
 </h3>
 <p>
@@ -2698,7 +2733,7 @@ string
 <p>Strategy specifies the policy used to balance requests
 across the pool of backend pods. Valid policy names are
 <code>Random</code>, <code>RoundRobin</code>, <code>WeightedLeastRequest</code>, <code>Cookie</code>,
-and <code>RequestHash</code>. If an unknown strategy name is specified
+<code>RequestHash</code> and <code>ClientSideWeightedRoundRobin</code>. If an unknown strategy name is specified
 or no policy is supplied, the default <code>RoundRobin</code> policy
 is used.</p>
 </td>
@@ -2732,7 +2767,9 @@ LoadBalancerPolicyClientSideWeightedRoundRobinPolicy
 </em>
 </td>
 <td>
-<p>ClientSideWeightedRoundRobinPolicy contains configuration for a client side WRR LB policy.</p>
+<em>(Optional)</em>
+<p>ClientSideWeightedRoundRobinPolicy configures the <code>ClientSideWeightedRoundRobin</code>
+load balancing strategy. It is ignored for other strategies.</p>
 </td>
 </tr>
 </tbody>
@@ -2744,8 +2781,16 @@ LoadBalancerPolicyClientSideWeightedRoundRobinPolicy
 <a href="#projectcontour.io/v1.LoadBalancerPolicy">LoadBalancerPolicy</a>)
 </p>
 <p>
-<p>LoadBalancerPolicyClientSideWeightedRoundRobinPolicy holds configuration for a client side wrr lb policy.
-For default values, constraints and behavior patterns refer to the envoy doc.</p>
+<p>LoadBalancerPolicyClientSideWeightedRoundRobinPolicy configures the
+<code>ClientSideWeightedRoundRobin</code> load balancing strategy.</p>
+<p>With this strategy, each endpoint reports its own load in its responses,
+and Envoy sends more requests to endpoints that report less load.
+The weight of an endpoint is its request rate divided by its utilization.</p>
+<p>Endpoints report load in the <code>endpoint-load-metrics</code> response header, for example
+<code>endpoint-load-metrics: TEXT cpu_utilization=0.45, rps_fractional=120</code>,
+or in the <code>endpoint-load-metrics-bin</code> header as used by gRPC servers.
+The report must contain <code>rps_fractional</code> (requests per second) and a utilization metric.
+Endpoints that don&rsquo;t report load get the median weight of the reporting endpoints.</p>
 </p>
 <table>
 <thead>
@@ -2757,28 +2802,21 @@ For default values, constraints and behavior patterns refer to the envoy doc.</p
 <tbody>
 <tr>
 <td style="white-space:nowrap">
-<code>enableOobLoadReport</code>
+<code>oob</code>
 <br>
 <em>
-bool
+<a href="#projectcontour.io/v1.ClientSideWeightedRoundRobinOOBPolicy">
+ClientSideWeightedRoundRobinOOBPolicy
+</a>
 </em>
 </td>
 <td>
-<p>Whether to enable out-of-band utilization reporting collection from the endpoints.</p>
-</td>
-</tr>
-<tr>
-<td style="white-space:nowrap">
-<code>oobReportingPeriod</code>
-<br>
-<em>
-string
-</em>
-</td>
-<td>
-<p>Load reporting interval to request from the server. Note that the
-server may not provide reports as frequently as the client requests.
-Used only when enable_oob_load_report is true.</p>
+<em>(Optional)</em>
+<p>OOB enables out-of-band load reporting. When set, Envoy opens a separate
+long-lived gRPC stream to each endpoint and receives load reports on it,
+in addition to the reports in responses. Each endpoint must serve the ORCA
+gRPC service <code>xds.service.orca.v3.OpenRcaService</code> on the same port as
+its traffic. Don&rsquo;t enable this for endpoints that don&rsquo;t serve it.</p>
 </td>
 </tr>
 <tr>
@@ -2790,12 +2828,12 @@ string
 </em>
 </td>
 <td>
-<p>A given endpoint must report load metrics continuously for at least
-this long before the endpoint weight will be used. This avoids
-churn when the set of endpoint addresses changes. Takes effect
-both immediately after we establish a connection to an endpoint and
-after weight_expiration_period has caused us to stop using the most
-recent load metrics.</p>
+<em>(Optional)</em>
+<p>BlackoutPeriod is how long an endpoint must report load before its
+weight is used. It applies to new endpoints, and to endpoints whose
+weight expired and that start reporting again.
+Duration is expressed in the Go <a href="https://godoc.org/time#ParseDuration">Duration format</a>.
+If not specified, the default is 10s.</p>
 </td>
 </tr>
 <tr>
@@ -2807,11 +2845,12 @@ string
 </em>
 </td>
 <td>
-<p>If a given endpoint has not reported load metrics in this long,
-then we stop using the reported weight. This ensures that we do
-not continue to use very stale weights. Once we stop using a stale
-value, if we later start seeing fresh reports again, the
-blackout_period applies.</p>
+<em>(Optional)</em>
+<p>WeightExpirationPeriod is how long an endpoint&rsquo;s weight is used after
+its last load report. After that, the endpoint gets the median weight
+until it reports again.
+Duration is expressed in the Go <a href="https://godoc.org/time#ParseDuration">Duration format</a>.
+If not specified, the default is 3m.</p>
 </td>
 </tr>
 <tr>
@@ -2823,7 +2862,11 @@ string
 </em>
 </td>
 <td>
-<p>How often endpoint weights are recalculated.</p>
+<em>(Optional)</em>
+<p>WeightUpdatePeriod is how often endpoint weights are recalculated.
+Values below 100ms are treated as 100ms.
+Duration is expressed in the Go <a href="https://godoc.org/time#ParseDuration">Duration format</a>.
+If not specified, the default is 1s.</p>
 </td>
 </tr>
 <tr>
@@ -2835,8 +2878,13 @@ string
 </em>
 </td>
 <td>
-<p>The multiplier used to adjust endpoint weights with the error rate
-calculated as eps/qps.</p>
+<em>(Optional)</em>
+<p>ErrorUtilizationPenalty lowers the weight of endpoints that return errors.
+The error rate reported by the endpoint (<code>eps</code> divided by <code>rps_fractional</code>),
+multiplied by this value, is added to the endpoint&rsquo;s utilization.
+The endpoint must report <code>eps</code> (errors per second) for this to have an effect.
+The value must be zero or greater.
+If not specified, the default is 1.0. Set it to 0 to ignore errors.</p>
 </td>
 </tr>
 <tr>
@@ -2848,10 +2896,13 @@ calculated as eps/qps.</p>
 </em>
 </td>
 <td>
-<p>By default, endpoint weight is computed based on the :ref:<code>application_utilization &lt;envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.application_utilization&gt;</code> field reported by the endpoint.
-If that field is not set, then utilization will instead be computed by taking the max of the values of the metrics specified here.
-For map fields in the ORCA proto, the string will be of the form “<map_field_name>.<map_key>“. For example, the string “named_metrics.foo“ will mean to look for the key “foo“ in the ORCA :ref:<code>named_metrics &lt;envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.named_metrics&gt;</code> field.
-If none of the specified metrics are present in the load report, then :ref:<code>cpu_utilization &lt;envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.cpu_utilization&gt;</code> is used instead.</p>
+<em>(Optional)</em>
+<p>MetricNamesForComputingUtilization lists the reported metrics used as
+the endpoint&rsquo;s utilization. The highest of the listed values is used.
+Examples: <code>cpu_utilization</code>, <code>mem_utilization</code>, <code>utilization.&lt;key&gt;</code>
+and <code>named_metrics.&lt;key&gt;</code>.
+If none of the listed metrics is reported, <code>application_utilization</code>
+is used, and if that is not reported either, <code>cpu_utilization</code> is used.</p>
 </td>
 </tr>
 </tbody>
@@ -4478,7 +4529,7 @@ SlowStartPolicy
 </p>
 <p>
 <p>SlowStartPolicy will gradually increase amount of traffic to a newly added endpoint.
-It can be used only with RoundRobin and WeightedLeastRequest load balancing strategies.</p>
+It can be used only with RoundRobin, WeightedLeastRequest and ClientSideWeightedRoundRobin load balancing strategies.</p>
 </p>
 <table>
 <thead>

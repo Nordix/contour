@@ -8836,6 +8836,42 @@ func TestDAGInsert(t *testing.T) {
 		},
 	}
 
+	proxyLoadBalancerClientSideWeightedRoundRobin := &contour_v1.HTTPProxy{
+		ObjectMeta: meta_v1.ObjectMeta{
+			Name:      "example-com",
+			Namespace: "default",
+		},
+		Spec: contour_v1.HTTPProxySpec{
+			VirtualHost: &contour_v1.VirtualHost{
+				Fqdn: "example.com",
+			},
+			Routes: []contour_v1.Route{{
+				Conditions: []contour_v1.MatchCondition{{
+					Prefix: "/",
+				}},
+				Services: []contour_v1.Service{{
+					Name: "nginx",
+					Port: 80,
+					SlowStartPolicy: &contour_v1.SlowStartPolicy{
+						Window:     "10s",
+						Aggression: "1.0",
+					},
+				}},
+				LoadBalancerPolicy: &contour_v1.LoadBalancerPolicy{
+					Strategy: "ClientSideWeightedRoundRobin",
+					ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+						OOB:                                &contour_v1.ClientSideWeightedRoundRobinOOBPolicy{ReportingPeriod: "5s"},
+						BlackoutPeriod:                     "1s",
+						WeightExpirationPeriod:             "2m",
+						WeightUpdatePeriod:                 "500ms",
+						ErrorUtilizationPenalty:            "1.5",
+						MetricNamesForComputingUtilization: []string{"cpu_utilization"},
+					},
+				},
+			}},
+		},
+	}
+
 	proxyLoadBalancerHashPolicyHeader := &contour_v1.HTTPProxy{
 		ObjectMeta: meta_v1.ObjectMeta{
 			Name:      "example-com",
@@ -13425,6 +13461,41 @@ func TestDAGInsert(t *testing.T) {
 									HashSourceIP: true,
 								},
 							},
+						}),
+					),
+				},
+			),
+		},
+		"insert proxy with ClientSideWeightedRoundRobin load balancer policy": {
+			objs: []any{
+				proxyLoadBalancerClientSideWeightedRoundRobin,
+				s9,
+			},
+			want: listeners(
+				&Listener{
+					Name: HTTP_LISTENER_NAME,
+					Port: 8080,
+					VirtualHosts: virtualhosts(
+						virtualhost("example.com", &Route{
+							PathMatchCondition: prefixString("/"),
+							Clusters: []*Cluster{{
+								Upstream:           service(s9),
+								LoadBalancerPolicy: "ClientSideWeightedRoundRobin",
+								LoadBalancerPolicyConfig: &LoadBalancerPolicyConfig{
+									ClientSideWeightedRoundRobin: &LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
+										OOB:                                &ClientSideWeightedRoundRobinOOB{ReportingPeriod: ptr.To(5 * time.Second)},
+										BlackoutPeriod:                     ptr.To(time.Second),
+										WeightExpirationPeriod:             ptr.To(2 * time.Minute),
+										WeightUpdatePeriod:                 ptr.To(500 * time.Millisecond),
+										ErrorUtilizationPenalty:            ptr.To(float32(1.5)),
+										MetricNamesForComputingUtilization: []string{"cpu_utilization"},
+									},
+								},
+								SlowStartConfig: &SlowStartConfig{
+									Window:     10 * time.Second,
+									Aggression: 1.0,
+								},
+							}},
 						}),
 					),
 				},

@@ -245,7 +245,7 @@ func parseGRPCWebResponse(body []byte) grpcWebResponse {
 }
 
 func testGRPCClientSideWRR(namespace string) {
-	Specify("requests to a gRPC service with envoy client side WRR work without weights", func() {
+	Specify("requests to a gRPC service with client side WRR, OOB and slow start configured work without load reports", func() {
 		t := f.T()
 
 		e2e.StartLocalGRPCEchoService(GinkgoT(), f.Client, namespace, "grpc-echo")
@@ -266,11 +266,25 @@ func testGRPCClientSideWRR(namespace string) {
 								Name:     "grpc-echo",
 								Port:     9000,
 								Protocol: ptr.To("h2c"),
+								SlowStartPolicy: &contour_v1.SlowStartPolicy{
+									Window:     "5s",
+									Aggression: "1.0",
+								},
 							},
 						},
 						LoadBalancerPolicy: &contour_v1.LoadBalancerPolicy{
-							Strategy:                           "ClientSideWeightedRoundRobin",
-							ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{},
+							Strategy: "ClientSideWeightedRoundRobin",
+							// Non-default values, so that Envoy has to accept each translated field.
+							ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+								// The echo service doesn't serve the ORCA service, so Envoy
+								// stops OOB after an UNIMPLEMENTED response; requests still work.
+								OOB:                                &contour_v1.ClientSideWeightedRoundRobinOOBPolicy{ReportingPeriod: "1s"},
+								BlackoutPeriod:                     "1s",
+								WeightExpirationPeriod:             "1m",
+								WeightUpdatePeriod:                 "500ms",
+								ErrorUtilizationPenalty:            "1.5",
+								MetricNamesForComputingUtilization: []string{"cpu_utilization", "named_metrics.queue"},
+							},
 						},
 					},
 				},

@@ -16,6 +16,7 @@ package dag
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -865,49 +866,55 @@ func serviceCircuitBreakerPolicy(s *Service, cb *contour_v1alpha1.CircuitBreaker
 	return s
 }
 
+// loadBalancerPolicyConfig returns the strategy specific configuration, or nil
+// if the strategy has none.
 func loadBalancerPolicyConfig(strategy string, policy *contour_v1.LoadBalancerPolicy) (*LoadBalancerPolicyConfig, error) {
 	if policy == nil {
 		return nil, nil
 	}
 	switch strategy {
 	case LoadBalancerPolicyClientSideWeightedRoundRobin:
-		if policy.ClientSideWeightedRoundRobinPolicy == nil {
+		p := policy.ClientSideWeightedRoundRobinPolicy
+		if p == nil {
 			return nil, nil
 		}
-		oobReportingPeriod, err := parseDurationPtr(policy.ClientSideWeightedRoundRobinPolicy.OOBReportingPeriod)
+		blackoutPeriod, err := parseDurationPtr("blackoutPeriod", p.BlackoutPeriod)
 		if err != nil {
-			return nil, fmt.Errorf("error parsing OOBReportingPeriod: %v", err)
+			return nil, err
 		}
-		blackoutPeriod, err := parseDurationPtr(policy.ClientSideWeightedRoundRobinPolicy.BlackoutPeriod)
+		weightExpirationPeriod, err := parseDurationPtr("weightExpirationPeriod", p.WeightExpirationPeriod)
 		if err != nil {
-			return nil, fmt.Errorf("error parsing blackout period: %v", err)
+			return nil, err
 		}
-		weightExpirationPeriod, err := parseDurationPtr(policy.ClientSideWeightedRoundRobinPolicy.WeightExpirationPeriod)
+		weightUpdatePeriod, err := parseDurationPtr("weightUpdatePeriod", p.WeightUpdatePeriod)
 		if err != nil {
-			return nil, fmt.Errorf("error parsing weight expiration period: %v", err)
+			return nil, err
 		}
-		weightUpdatePeriod, err := parseDurationPtr(policy.ClientSideWeightedRoundRobinPolicy.WeightUpdatePeriod)
-		if err != nil {
-			return nil, fmt.Errorf("error parsing weight update period: %v", err)
+		var oob *ClientSideWeightedRoundRobinOOB
+		if p.OOB != nil {
+			reportingPeriod, err := parseDurationPtr("oob.reportingPeriod", p.OOB.ReportingPeriod)
+			if err != nil {
+				return nil, err
+			}
+			oob = &ClientSideWeightedRoundRobinOOB{ReportingPeriod: reportingPeriod}
 		}
 		var errorUtilizationPenalty *float32
-		if policy.ClientSideWeightedRoundRobinPolicy.ErrorUtilizationPenalty != "" {
-			fPenalty, err := strconv.ParseFloat(policy.ClientSideWeightedRoundRobinPolicy.ErrorUtilizationPenalty, 32)
-			if err != nil {
-				return nil, fmt.Errorf("error parsing error utilization penalty: %v", err)
+		if p.ErrorUtilizationPenalty != "" {
+			penalty, err := strconv.ParseFloat(p.ErrorUtilizationPenalty, 32)
+			if err != nil || penalty < 0 || math.IsNaN(penalty) || math.IsInf(penalty, 0) {
+				return nil, fmt.Errorf("invalid errorUtilizationPenalty %q: must be a number zero or greater", p.ErrorUtilizationPenalty)
 			}
-			fPenalty32 := float32(fPenalty)
-			errorUtilizationPenalty = &fPenalty32
+			penalty32 := float32(penalty)
+			errorUtilizationPenalty = &penalty32
 		}
 		return &LoadBalancerPolicyConfig{
 			ClientSideWeightedRoundRobin: &LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
-				EnableOOBLoadReport:                policy.ClientSideWeightedRoundRobinPolicy.EnableOOBLoadReport,
-				OOBReportingPeriod:                 oobReportingPeriod,
+				OOB:                                oob,
 				BlackoutPeriod:                     blackoutPeriod,
 				WeightExpirationPeriod:             weightExpirationPeriod,
 				WeightUpdatePeriod:                 weightUpdatePeriod,
 				ErrorUtilizationPenalty:            errorUtilizationPenalty,
-				MetricNamesForComputingUtilization: policy.ClientSideWeightedRoundRobinPolicy.MetricNamesForComputingUtilization,
+				MetricNamesForComputingUtilization: p.MetricNamesForComputingUtilization,
 			},
 		}, nil
 	default:
@@ -915,13 +922,28 @@ func loadBalancerPolicyConfig(strategy string, policy *contour_v1.LoadBalancerPo
 	}
 }
 
-func parseDurationPtr(val string) (*time.Duration, error) {
+// parseDurationPtr parses a non-negative duration, returning nil for an empty value.
+func parseDurationPtr(field, val string) (*time.Duration, error) {
 	if val == "" {
 		return nil, nil
 	}
 	duration, err := time.ParseDuration(val)
 	if err != nil {
-		return nil, fmt.Errorf("error parsing duration: %v", err)
+		return nil, fmt.Errorf("invalid %s %q: %w", field, val, err)
+	}
+	if duration < 0 {
+		return nil, fmt.Errorf("invalid %s %q: must not be negative", field, val)
 	}
 	return &duration, nil
+}
+
+// warnIgnoredClientSideWeightedRoundRobinPolicy adds a warning when the
+// ClientSideWeightedRoundRobin configuration is set but another strategy is used.
+func warnIgnoredClientSideWeightedRoundRobinPolicy(cond *contour_v1.DetailedCondition, condType, field, strategy string, policy *contour_v1.LoadBalancerPolicy) {
+	if policy == nil || policy.ClientSideWeightedRoundRobinPolicy == nil || strategy == LoadBalancerPolicyClientSideWeightedRoundRobin {
+		return
+	}
+	cond.AddWarningf(condType, "IgnoredField",
+		"ignoring field %q; it is used only with the %s load balancer strategy",
+		field, LoadBalancerPolicyClientSideWeightedRoundRobin)
 }

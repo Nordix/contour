@@ -410,7 +410,7 @@ The following list are the options available to choose from:
 - `Random`: The random strategy selects a random healthy Endpoints.
 - `RequestHash`: The request hashing strategy allows for load balancing based on request attributes. An upstream Endpoint is selected based on the hash of an element of a request. For example, requests that contain a consistent value in an HTTP request header will be routed to the same upstream Endpoint. Currently, only hashing of HTTP request headers, query parameters and the source IP of a request is supported.
 - `Cookie`: The cookie load balancing strategy is similar to the request hash strategy and is a convenience feature to implement session affinity, as described below.
-- `ClientSideWeightedRoundRobin`: The weighted round-robin strategy, based on the ORCA metrics reported in responses.
+- `ClientSideWeightedRoundRobin`: Each upstream Endpoint reports its own load, and Envoy sends more requests to Endpoints that report less load. The Endpoints must send load reports, see [Client-side weighted round robin](#client-side-weighted-round-robin).
 
 More information on the load balancing strategy can be found in [Envoy's documentation][7].
 
@@ -520,7 +520,31 @@ spec:
           parameterName: param2
 ```
 
-ClientSideWeightedRoundRobin
+### Client-side weighted round robin
+
+With the `ClientSideWeightedRoundRobin` strategy, each Endpoint reports how loaded it is, and Envoy gives each Endpoint a share of requests based on the report.
+The weight of an Endpoint is its request rate divided by its utilization, so an Endpoint that handles the same request rate with less CPU gets more requests.
+
+The Endpoints must add a load report to their responses, in the [ORCA][11] format.
+For example, an HTTP or gRPC response with the following header reports 45% CPU utilization at 120 requests per second:
+
+```
+endpoint-load-metrics: TEXT cpu_utilization=0.45, rps_fractional=120
+```
+
+- `rps_fractional` (requests per second) is required, and reports without it are ignored.
+- The utilization is taken from the metrics listed in `metricNamesForComputingUtilization`, if reported. Otherwise `application_utilization` is used, and then `cpu_utilization`. Other supported metrics are `mem_utilization`, `utilization.<key>` and `named_metrics.<key>`.
+- `eps` (errors per second) lowers the weight of Endpoints that return errors. `errorUtilizationPenalty` sets how much, and defaults to 1.0.
+- gRPC servers can use the ORCA support in gRPC libraries, which sends the report in the `endpoint-load-metrics-bin` header or trailer.
+- Endpoints that don't report load, or have not reported for `blackoutPeriod`, get the median weight of the other Endpoints. If no Endpoint reports load, requests are balanced as with `RoundRobin`.
+
+With `oob`, Envoy also opens a separate long-lived gRPC stream to each Endpoint, and the Endpoint sends load reports on it.
+Each Endpoint must serve the ORCA gRPC service `xds.service.orca.v3.OpenRcaService` on the same port as its traffic.
+Don't enable `oob` for Endpoints that don't serve it.
+
+The strategy can be combined with [slow start][12].
+It is not supported for TCP proxies.
+
 ```yaml
 # httpproxy-client-side-wrr.yaml
 apiVersion: projectcontour.io/v1
@@ -537,12 +561,18 @@ spec:
       services:
         - name: client-side-wrr-service
           port: 8080
-          protocol: h2c
       loadBalancerPolicy:
         strategy: ClientSideWeightedRoundRobin
         clientSideWeightedRoundRobinPolicy:
-          blackoutPeriod: '1m'
+          # Use only CPU utilization for the weights.
+          metricNamesForComputingUtilization:
+            - cpu_utilization
+          # Count errors twice as much as the default.
+          errorUtilizationPenalty: "2.0"
+          # Defaults: blackoutPeriod 10s, weightUpdatePeriod 1s, weightExpirationPeriod 3m.
+          blackoutPeriod: 30s
 ```
+
 ## Session Affinity
 
 Session affinity, also known as _sticky sessions_, is a load balancing strategy whereby a sequence of requests from a single client are consistently routed to the same application backend.
@@ -614,5 +644,7 @@ See [the API specification][9] and [Envoy's documentation][10] for more detail.
 [6]: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto#envoy-v3-api-field-config-route-v3-routeaction-idle-timeout
 [7]: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/load_balancing/overview
 [8]: https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/core/v3/protocol.proto#envoy-v3-api-field-config-core-v3-httpprotocoloptions-idle-timeout
+[11]: https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/load_balancing_policies/client_side_weighted_round_robin/v3/client_side_weighted_round_robin.proto
+[12]: /docs/{{< param version >}}/config/slow-start/
 [9] /docs/{{< param version >}}/config/api/#projectcontour.io/v1.HTTPInternalRedirectPolicy
 [10] https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/http/http_connection_management.html#internal-redirects

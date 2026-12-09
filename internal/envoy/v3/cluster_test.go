@@ -20,8 +20,9 @@ import (
 	envoy_config_cluster_v3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	envoy_config_core_v3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	envoy_config_endpoint_v3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
-	client_side_weighted_round_robin_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3"
-	round_robin_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/round_robin/v3"
+	envoy_lb_policy_client_side_weighted_round_robin_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3"
+	envoy_lb_policy_common_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/common/v3"
+	envoy_lb_policy_round_robin_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/round_robin/v3"
 	envoy_upstream_http_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	envoy_type_v3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"github.com/stretchr/testify/assert"
@@ -879,7 +880,7 @@ func TestCluster(t *testing.T) {
 				},
 			},
 			want: &envoy_config_cluster_v3.Cluster{
-				Name:                 "default/kuard/443/2401dd8c4c",
+				Name:                 "default/kuard/443/d3412d51be",
 				AltStatName:          "default_kuard_443",
 				ClusterDiscoveryType: ClusterDiscoveryType(envoy_config_cluster_v3.Cluster_EDS),
 				EdsClusterConfig: &envoy_config_cluster_v3.Cluster_EdsClusterConfig{
@@ -892,7 +893,8 @@ func TestCluster(t *testing.T) {
 							TypedExtensionConfig: &envoy_config_core_v3.TypedExtensionConfig{
 								Name: "envoy.load_balancing_policies.client_side_weighted_round_robin",
 								TypedConfig: protobuf.MustMarshalAny(
-									&client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+									&envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+										ErrorUtilizationPenalty: wrapperspb.Float(1.0),
 										MetricNamesForComputingUtilization: []string{
 											"extra_field",
 										},
@@ -903,7 +905,7 @@ func TestCluster(t *testing.T) {
 							TypedExtensionConfig: &envoy_config_core_v3.TypedExtensionConfig{
 								Name: "envoy.load_balancing_policies.round_robin",
 								TypedConfig: protobuf.MustMarshalAny(
-									&round_robin_v3.RoundRobin{},
+									&envoy_lb_policy_round_robin_v3.RoundRobin{},
 								),
 							},
 						},
@@ -1257,6 +1259,33 @@ func TestClustername(t *testing.T) {
 		cluster: cluster1,
 		want:    "default/backend/80/50abc1400c",
 	})
+
+	t.Run("ClientSideWeightedRoundRobin config is part of the name", func(t *testing.T) {
+		cswrrCluster := func(blackout time.Duration) *dag.Cluster {
+			return &dag.Cluster{
+				Upstream: &dag.Service{
+					Weighted: dag.WeightedService{
+						ServiceName:      "backend",
+						ServiceNamespace: "default",
+						ServicePort:      core_v1.ServicePort{Port: 80},
+					},
+				},
+				LoadBalancerPolicy: dag.LoadBalancerPolicyClientSideWeightedRoundRobin,
+				LoadBalancerPolicyConfig: &dag.LoadBalancerPolicyConfig{
+					ClientSideWeightedRoundRobin: &dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
+						BlackoutPeriod: ptr.To(blackout),
+					},
+				},
+			}
+		}
+		sameConfig := envoy.Clustername(cswrrCluster(time.Second))
+		assert.Equal(t, sameConfig, envoy.Clustername(cswrrCluster(time.Second)))
+		assert.NotEqual(t, envoy.Clustername(cswrrCluster(time.Second)), envoy.Clustername(cswrrCluster(time.Minute)))
+
+		withOOB := cswrrCluster(time.Second)
+		withOOB.LoadBalancerPolicyConfig.ClientSideWeightedRoundRobin.OOB = &dag.ClientSideWeightedRoundRobinOOB{}
+		assert.NotEqual(t, envoy.Clustername(cswrrCluster(time.Second)), envoy.Clustername(withOOB))
+	})
 }
 
 func TestLBPolicy(t *testing.T) {
@@ -1298,6 +1327,7 @@ func TestLoadBalancingPolicy(t *testing.T) {
 		name           string
 		strategy       string
 		config         *dag.LoadBalancerPolicyConfig
+		slowStart      *dag.SlowStartConfig
 		expectedPolicy *envoy_config_cluster_v3.LoadBalancingPolicy
 		expectedOk     bool
 	}{
@@ -1320,7 +1350,7 @@ func TestLoadBalancingPolicy(t *testing.T) {
 						TypedExtensionConfig: &envoy_config_core_v3.TypedExtensionConfig{
 							Name: "envoy.load_balancing_policies.client_side_weighted_round_robin",
 							TypedConfig: protobuf.MustMarshalAny(
-								&client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{},
+								&envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{ErrorUtilizationPenalty: wrapperspb.Float(1.0)},
 							),
 						},
 					},
@@ -1328,7 +1358,7 @@ func TestLoadBalancingPolicy(t *testing.T) {
 						TypedExtensionConfig: &envoy_config_core_v3.TypedExtensionConfig{
 							Name: "envoy.load_balancing_policies.round_robin",
 							TypedConfig: protobuf.MustMarshalAny(
-								&round_robin_v3.RoundRobin{},
+								&envoy_lb_policy_round_robin_v3.RoundRobin{},
 							),
 						},
 					},
@@ -1341,7 +1371,7 @@ func TestLoadBalancingPolicy(t *testing.T) {
 			strategy: "ClientSideWeightedRoundRobin",
 			config: &dag.LoadBalancerPolicyConfig{
 				ClientSideWeightedRoundRobin: &dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
-					EnableOOBLoadReport: ptr.To(true),
+					OOB: &dag.ClientSideWeightedRoundRobinOOB{},
 				},
 			},
 			expectedPolicy: &envoy_config_cluster_v3.LoadBalancingPolicy{
@@ -1350,8 +1380,9 @@ func TestLoadBalancingPolicy(t *testing.T) {
 						TypedExtensionConfig: &envoy_config_core_v3.TypedExtensionConfig{
 							Name: "envoy.load_balancing_policies.client_side_weighted_round_robin",
 							TypedConfig: protobuf.MustMarshalAny(
-								&client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
-									EnableOobLoadReport: wrapperspb.Bool(true),
+								&envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+									ErrorUtilizationPenalty: wrapperspb.Float(1.0),
+									EnableOobLoadReport:     wrapperspb.Bool(true),
 								},
 							),
 						},
@@ -1360,7 +1391,7 @@ func TestLoadBalancingPolicy(t *testing.T) {
 						TypedExtensionConfig: &envoy_config_core_v3.TypedExtensionConfig{
 							Name: "envoy.load_balancing_policies.round_robin",
 							TypedConfig: protobuf.MustMarshalAny(
-								&round_robin_v3.RoundRobin{},
+								&envoy_lb_policy_round_robin_v3.RoundRobin{},
 							),
 						},
 					},
@@ -1368,44 +1399,90 @@ func TestLoadBalancingPolicy(t *testing.T) {
 			},
 			expectedOk: true,
 		},
+		{
+			name:      "ClientSideWeightedRoundRobin: slow start",
+			strategy:  "ClientSideWeightedRoundRobin",
+			slowStart: &dag.SlowStartConfig{Window: 10 * time.Second, Aggression: 1.0, MinWeightPercent: 10},
+			expectedPolicy: &envoy_config_cluster_v3.LoadBalancingPolicy{
+				Policies: []*envoy_config_cluster_v3.LoadBalancingPolicy_Policy{
+					{
+						TypedExtensionConfig: &envoy_config_core_v3.TypedExtensionConfig{
+							Name: "envoy.load_balancing_policies.client_side_weighted_round_robin",
+							TypedConfig: protobuf.MustMarshalAny(
+								&envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+									ErrorUtilizationPenalty: wrapperspb.Float(1.0),
+									SlowStartConfig: &envoy_lb_policy_common_v3.SlowStartConfig{
+										SlowStartWindow: durationpb.New(10 * time.Second),
+										Aggression: &envoy_config_core_v3.RuntimeDouble{
+											DefaultValue: 1.0,
+											RuntimeKey:   "contour.slowstart.aggression",
+										},
+										MinWeightPercent: &envoy_type_v3.Percent{Value: 10},
+									},
+								},
+							),
+						},
+					},
+					{
+						TypedExtensionConfig: &envoy_config_core_v3.TypedExtensionConfig{
+							Name: "envoy.load_balancing_policies.round_robin",
+							TypedConfig: protobuf.MustMarshalAny(
+								&envoy_lb_policy_round_robin_v3.RoundRobin{},
+							),
+						},
+					},
+				},
+			},
+			expectedOk: true,
+		},
+		{
+			name:           "RoundRobin with slow start is not a load balancing policy",
+			strategy:       "RoundRobin",
+			slowStart:      &dag.SlowStartConfig{Window: 10 * time.Second},
+			expectedPolicy: nil,
+			expectedOk:     false,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			policy, ok := loadBalancingPolicy(tt.strategy, tt.config)
+			policy, ok := loadBalancingPolicy(tt.strategy, tt.config, tt.slowStart)
 			assert.Equal(t, tt.expectedPolicy, policy)
 			assert.Equal(t, tt.expectedOk, ok)
 		})
 	}
 }
 
-func TestLoadBalancerPolicyConfigClientSideWeightedRoundRobinToPB(t *testing.T) {
+func TestClientSideWeightedRoundRobinConfig(t *testing.T) {
 	tests := []struct {
 		name        string
 		config      *dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin
-		expectedWRR *client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin
+		expectedWRR *envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin
 	}{
 		{
 			name:        "nil config",
 			config:      nil,
-			expectedWRR: &client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{},
+			expectedWRR: &envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{ErrorUtilizationPenalty: wrapperspb.Float(1.0)},
 		},
 		{
-			name: "non empty EnableOOBLoadReport",
+			name: "OOB without reporting period",
 			config: &dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
-				EnableOOBLoadReport: ptr.To(true),
+				OOB: &dag.ClientSideWeightedRoundRobinOOB{},
 			},
-			expectedWRR: &client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
-				EnableOobLoadReport: wrapperspb.Bool(true),
+			expectedWRR: &envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+				ErrorUtilizationPenalty: wrapperspb.Float(1.0),
+				EnableOobLoadReport:     wrapperspb.Bool(true),
 			},
 		},
 		{
-			name: "non empty OOBReportingPeriod",
+			name: "OOB with reporting period",
 			config: &dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
-				OOBReportingPeriod: ptr.To(30 * time.Second),
+				OOB: &dag.ClientSideWeightedRoundRobinOOB{ReportingPeriod: ptr.To(30 * time.Second)},
 			},
-			expectedWRR: &client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
-				OobReportingPeriod: durationpb.New(30 * time.Second),
+			expectedWRR: &envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+				ErrorUtilizationPenalty: wrapperspb.Float(1.0),
+				EnableOobLoadReport:     wrapperspb.Bool(true),
+				OobReportingPeriod:      durationpb.New(30 * time.Second),
 			},
 		},
 		{
@@ -1413,8 +1490,9 @@ func TestLoadBalancerPolicyConfigClientSideWeightedRoundRobinToPB(t *testing.T) 
 			config: &dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
 				BlackoutPeriod: ptr.To(40 * time.Second),
 			},
-			expectedWRR: &client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
-				BlackoutPeriod: durationpb.New(40 * time.Second),
+			expectedWRR: &envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+				ErrorUtilizationPenalty: wrapperspb.Float(1.0),
+				BlackoutPeriod:          durationpb.New(40 * time.Second),
 			},
 		},
 		{
@@ -1422,8 +1500,9 @@ func TestLoadBalancerPolicyConfigClientSideWeightedRoundRobinToPB(t *testing.T) 
 			config: &dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
 				WeightExpirationPeriod: ptr.To(50 * time.Second),
 			},
-			expectedWRR: &client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
-				WeightExpirationPeriod: durationpb.New(50 * time.Second),
+			expectedWRR: &envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+				ErrorUtilizationPenalty: wrapperspb.Float(1.0),
+				WeightExpirationPeriod:  durationpb.New(50 * time.Second),
 			},
 		},
 		{
@@ -1431,8 +1510,9 @@ func TestLoadBalancerPolicyConfigClientSideWeightedRoundRobinToPB(t *testing.T) 
 			config: &dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
 				WeightUpdatePeriod: ptr.To(time.Minute),
 			},
-			expectedWRR: &client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
-				WeightUpdatePeriod: durationpb.New(time.Minute),
+			expectedWRR: &envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+				ErrorUtilizationPenalty: wrapperspb.Float(1.0),
+				WeightUpdatePeriod:      durationpb.New(time.Minute),
 			},
 		},
 		{
@@ -1440,8 +1520,17 @@ func TestLoadBalancerPolicyConfigClientSideWeightedRoundRobinToPB(t *testing.T) 
 			config: &dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
 				ErrorUtilizationPenalty: proto.Float32(0.5),
 			},
-			expectedWRR: &client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+			expectedWRR: &envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
 				ErrorUtilizationPenalty: wrapperspb.Float(0.5),
+			},
+		},
+		{
+			name: "zero ErrorUtilizationPenalty is kept",
+			config: &dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
+				ErrorUtilizationPenalty: proto.Float32(0),
+			},
+			expectedWRR: &envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+				ErrorUtilizationPenalty: wrapperspb.Float(0),
 			},
 		},
 		{
@@ -1449,7 +1538,8 @@ func TestLoadBalancerPolicyConfigClientSideWeightedRoundRobinToPB(t *testing.T) 
 			config: &dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
 				MetricNamesForComputingUtilization: []string{"extra_field"},
 			},
-			expectedWRR: &client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+			expectedWRR: &envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+				ErrorUtilizationPenalty:            wrapperspb.Float(1.0),
 				MetricNamesForComputingUtilization: []string{"extra_field"},
 			},
 		},
@@ -1457,7 +1547,7 @@ func TestLoadBalancerPolicyConfigClientSideWeightedRoundRobinToPB(t *testing.T) 
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			wrr := loadBalancerPolicyConfigClientSideWeightedRoundRobinToPB(tt.config)
+			wrr := clientSideWeightedRoundRobinConfig(tt.config, nil)
 			assert.Equal(t, tt.expectedWRR, wrr)
 		})
 	}

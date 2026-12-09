@@ -861,6 +861,15 @@ func (p *HTTPProxyProcessor) computeRoutes(
 
 		requestHashPolicies, lbPolicy := loadBalancerRequestHashPolicies(route.LoadBalancerPolicy, validCond)
 
+		lbPolicyConfig, err := loadBalancerPolicyConfig(lbPolicy, route.LoadBalancerPolicy)
+		if err != nil {
+			validCond.AddErrorf(contour_v1.ConditionTypeRouteError, "LoadBalancerPolicyInvalid",
+				"route.loadBalancerPolicy is invalid: %s", err)
+			return nil
+		}
+		warnIgnoredClientSideWeightedRoundRobinPolicy(validCond, contour_v1.ConditionTypeRouteError,
+			"route.loadBalancerPolicy.clientSideWeightedRoundRobinPolicy", lbPolicy, route.LoadBalancerPolicy)
+
 		redirectPolicy, err := redirectRoutePolicy(route.RequestRedirectPolicy)
 		if err != nil {
 			validCond.AddErrorf(contour_v1.ConditionTypeRouteError, "RequestRedirectPolicy",
@@ -1076,10 +1085,12 @@ func (p *HTTPProxyProcessor) computeRoutes(
 
 			var slowStart *SlowStartConfig
 			if service.SlowStartPolicy != nil {
-				// Currently Envoy implements slow start only for RoundRobin and WeightedLeastRequest LB strategies.
-				if lbPolicy != "" && lbPolicy != LoadBalancerPolicyRoundRobin && lbPolicy != LoadBalancerPolicyWeightedLeastRequest {
+				// Envoy implements slow start only for RoundRobin, WeightedLeastRequest and ClientSideWeightedRoundRobin LB strategies.
+				switch lbPolicy {
+				case "", LoadBalancerPolicyRoundRobin, LoadBalancerPolicyWeightedLeastRequest, LoadBalancerPolicyClientSideWeightedRoundRobin:
+				default:
 					validCond.AddErrorf(contour_v1.ConditionTypeServiceError, "SlowStartInvalid",
-						"slow start is only supported with RoundRobin or WeightedLeastRequest load balancer strategy")
+						"slow start is only supported with RoundRobin, WeightedLeastRequest or ClientSideWeightedRoundRobin load balancer strategy")
 					return nil
 				}
 
@@ -1089,12 +1100,6 @@ func (p *HTTPProxyProcessor) computeRoutes(
 						"%s on slow start", err)
 					return nil
 				}
-			}
-
-			lbPolicyConfig, err := loadBalancerPolicyConfig(lbPolicy, route.LoadBalancerPolicy)
-			if err != nil {
-				validCond.AddErrorf(contour_v1.ConditionTypeRouteError, "LoadBalancerPolicyInvalid",
-					"loadBalancerPolicy processing failed with error: %s", err)
 			}
 
 			c := &Cluster{

@@ -1368,48 +1368,71 @@ type CircuitBreakers struct {
 	PerHostMaxConnections uint32
 }
 
-// LoadBalancerPolicyConfig holds configuration specific for each underlying lb strategy.
+// LoadBalancerPolicyConfig holds configuration specific to a load balancing strategy.
 type LoadBalancerPolicyConfig struct {
-	// ClientSideWeightedRoundRobin holds configuration parameters used for client side WRR.
+	// ClientSideWeightedRoundRobin holds the configuration of the
+	// ClientSideWeightedRoundRobin strategy.
 	ClientSideWeightedRoundRobin *LoadBalancerPolicyConfigClientSideWeightedRoundRobin
 }
 
-// LoadBalancerPolicyConfigClientSideWeightedRoundRobin holds configuration for a client side wrr lb policy.
-// For default values, constraints and behavior patterns refer to the envoy doc.
+// String returns a stable representation of the configuration, used to
+// give clusters with different configurations different names.
+func (c *LoadBalancerPolicyConfig) String() string {
+	if c == nil || c.ClientSideWeightedRoundRobin == nil {
+		return ""
+	}
+	return c.ClientSideWeightedRoundRobin.String()
+}
+
+// LoadBalancerPolicyConfigClientSideWeightedRoundRobin holds the configuration of the
+// ClientSideWeightedRoundRobin strategy. Nil values mean the Envoy default.
 type LoadBalancerPolicyConfigClientSideWeightedRoundRobin struct {
-	// Whether to enable out-of-band utilization reporting collection from the endpoints.
-	EnableOOBLoadReport *bool
+	// OOB enables out-of-band load reporting when not nil.
+	OOB *ClientSideWeightedRoundRobinOOB
 
-	// Load reporting interval to request from the server. Note that the
-	// server may not provide reports as frequently as the client requests.
-	// Used only when enable_oob_load_report is true.
-	OOBReportingPeriod *time.Duration
-
-	// A given endpoint must report load metrics continuously for at least
-	// this long before the endpoint weight will be used. This avoids
-	// churn when the set of endpoint addresses changes. Takes effect
-	// both immediately after we establish a connection to an endpoint and
-	// after weight_expiration_period has caused us to stop using the most
-	// recent load metrics.
+	// BlackoutPeriod is how long an endpoint must report load before its weight is used.
 	BlackoutPeriod *time.Duration
 
-	// If a given endpoint has not reported load metrics in this long,
-	// then we stop using the reported weight. This ensures that we do
-	// not continue to use very stale weights. Once we stop using a stale
-	// value, if we later start seeing fresh reports again, the
-	// blackout_period applies.
+	// WeightExpirationPeriod is how long a weight is used after the last load report.
 	WeightExpirationPeriod *time.Duration
 
-	// How often endpoint weights are recalculated.
+	// WeightUpdatePeriod is how often weights are recalculated.
 	WeightUpdatePeriod *time.Duration
 
-	// The multiplier used to adjust endpoint weights with the error rate
-	// calculated as eps/qps.
+	// ErrorUtilizationPenalty is the multiplier of the error rate added to utilization.
 	ErrorUtilizationPenalty *float32
 
-	// By default, endpoint weight is computed based on the :ref:`application_utilization <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.application_utilization>` field reported by the endpoint.
-	// If that field is not set, then utilization will instead be computed by taking the max of the values of the metrics specified here.
-	// For map fields in the ORCA proto, the string will be of the form “<map_field_name>.<map_key>“. For example, the string “named_metrics.foo“ will mean to look for the key “foo“ in the ORCA :ref:`named_metrics <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.named_metrics>` field.
-	// If none of the specified metrics are present in the load report, then :ref:`cpu_utilization <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.cpu_utilization>` is used instead.
+	// MetricNamesForComputingUtilization lists the reported metrics used as utilization.
 	MetricNamesForComputingUtilization []string
+}
+
+// ClientSideWeightedRoundRobinOOB holds the out-of-band load reporting configuration.
+type ClientSideWeightedRoundRobinOOB struct {
+	// ReportingPeriod is how often endpoints are asked to send load reports.
+	ReportingPeriod *time.Duration
+}
+
+func (c *LoadBalancerPolicyConfigClientSideWeightedRoundRobin) String() string {
+	durationString := func(d *time.Duration) string {
+		if d == nil {
+			return "-"
+		}
+		return d.String()
+	}
+	oob := "-"
+	if c.OOB != nil {
+		oob = "oob:" + durationString(c.OOB.ReportingPeriod)
+	}
+	penalty := "-"
+	if c.ErrorUtilizationPenalty != nil {
+		penalty = strconv.FormatFloat(float64(*c.ErrorUtilizationPenalty), 'g', -1, 32)
+	}
+	return strings.Join([]string{
+		oob,
+		durationString(c.BlackoutPeriod),
+		durationString(c.WeightExpirationPeriod),
+		durationString(c.WeightUpdatePeriod),
+		penalty,
+		strings.Join(c.MetricNamesForComputingUtilization, ","),
+	}, "/")
 }

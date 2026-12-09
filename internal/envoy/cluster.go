@@ -61,6 +61,7 @@ func Clustername(cluster *dag.Cluster) string {
 	if cluster.SlowStartConfig != nil {
 		buf += cluster.SlowStartConfig.String()
 	}
+	buf += cluster.LoadBalancerPolicyConfig.String()
 
 	// This isn't a crypto hash, we just want a unique name.
 	hash := sha1.Sum([]byte(buf)) // nolint:gosec

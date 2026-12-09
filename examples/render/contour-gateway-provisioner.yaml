@@ -6004,52 +6004,72 @@ spec:
                   here for GRPC service requests.
                 properties:
                   clientSideWeightedRoundRobinPolicy:
-                    description: ClientSideWeightedRoundRobinPolicy contains configuration
-                      for a client side WRR LB policy.
+                    description: |-
+                      ClientSideWeightedRoundRobinPolicy configures the `ClientSideWeightedRoundRobin`
+                      load balancing strategy. It is ignored for other strategies.
                     properties:
                       blackoutPeriod:
                         description: |-
-                          A given endpoint must report load metrics continuously for at least
-                          this long before the endpoint weight will be used. This avoids
-                          churn when the set of endpoint addresses changes. Takes effect
-                          both immediately after we establish a connection to an endpoint and
-                          after weight_expiration_period has caused us to stop using the most
-                          recent load metrics.
+                          BlackoutPeriod is how long an endpoint must report load before its
+                          weight is used. It applies to new endpoints, and to endpoints whose
+                          weight expired and that start reporting again.
+                          Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                          If not specified, the default is 10s.
+                        pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
                         type: string
-                      enableOobLoadReport:
-                        description: Whether to enable out-of-band utilization reporting
-                          collection from the endpoints.
-                        type: boolean
                       errorUtilizationPenalty:
                         description: |-
-                          The multiplier used to adjust endpoint weights with the error rate
-                          calculated as eps/qps.
+                          ErrorUtilizationPenalty lowers the weight of endpoints that return errors.
+                          The error rate reported by the endpoint (`eps` divided by `rps_fractional`),
+                          multiplied by this value, is added to the endpoint's utilization.
+                          The endpoint must report `eps` (errors per second) for this to have an effect.
+                          The value must be zero or greater.
+                          If not specified, the default is 1.0. Set it to 0 to ignore errors.
+                        pattern: ^([0-9]+([.][0-9]+)?|[.][0-9]+)$
                         type: string
                       metricNamesForComputingUtilization:
                         description: |-
-                          By default, endpoint weight is computed based on the :ref:`application_utilization <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.application_utilization>` field reported by the endpoint.
-                          If that field is not set, then utilization will instead be computed by taking the max of the values of the metrics specified here.
-                          For map fields in the ORCA proto, the string will be of the form “<map_field_name>.<map_key>“. For example, the string “named_metrics.foo“ will mean to look for the key “foo“ in the ORCA :ref:`named_metrics <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.named_metrics>` field.
-                          If none of the specified metrics are present in the load report, then :ref:`cpu_utilization <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.cpu_utilization>` is used instead.
+                          MetricNamesForComputingUtilization lists the reported metrics used as
+                          the endpoint's utilization. The highest of the listed values is used.
+                          Examples: `cpu_utilization`, `mem_utilization`, `utilization.<key>`
+                          and `named_metrics.<key>`.
+                          If none of the listed metrics is reported, `application_utilization`
+                          is used, and if that is not reported either, `cpu_utilization` is used.
                         items:
                           type: string
                         type: array
-                      oobReportingPeriod:
+                      oob:
                         description: |-
-                          Load reporting interval to request from the server. Note that the
-                          server may not provide reports as frequently as the client requests.
-                          Used only when enable_oob_load_report is true.
-                        type: string
+                          OOB enables out-of-band load reporting. When set, Envoy opens a separate
+                          long-lived gRPC stream to each endpoint and receives load reports on it,
+                          in addition to the reports in responses. Each endpoint must serve the ORCA
+                          gRPC service `xds.service.orca.v3.OpenRcaService` on the same port as
+                          its traffic. Don't enable this for endpoints that don't serve it.
+                        properties:
+                          reportingPeriod:
+                            description: |-
+                              ReportingPeriod is how often endpoints are asked to send load reports.
+                              Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                              If not specified, the default is 10s.
+                            pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
+                            type: string
+                        type: object
                       weightExpirationPeriod:
                         description: |-
-                          If a given endpoint has not reported load metrics in this long,
-                          then we stop using the reported weight. This ensures that we do
-                          not continue to use very stale weights. Once we stop using a stale
-                          value, if we later start seeing fresh reports again, the
-                          blackout_period applies.
+                          WeightExpirationPeriod is how long an endpoint's weight is used after
+                          its last load report. After that, the endpoint gets the median weight
+                          until it reports again.
+                          Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                          If not specified, the default is 3m.
+                        pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
                         type: string
                       weightUpdatePeriod:
-                        description: How often endpoint weights are recalculated.
+                        description: |-
+                          WeightUpdatePeriod is how often endpoint weights are recalculated.
+                          Values below 100ms are treated as 100ms.
+                          Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                          If not specified, the default is 1s.
+                        pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
                         type: string
                     type: object
                   requestHashPolicies:
@@ -6116,7 +6136,7 @@ spec:
                       Strategy specifies the policy used to balance requests
                       across the pool of backend pods. Valid policy names are
                       `Random`, `RoundRobin`, `WeightedLeastRequest`, `Cookie`,
-                      and `RequestHash`. If an unknown strategy name is specified
+                      `RequestHash` and `ClientSideWeightedRoundRobin`. If an unknown strategy name is specified
                       or no policy is supplied, the default `RoundRobin` policy
                       is used.
                     type: string
@@ -7113,52 +7133,72 @@ spec:
                       description: The load balancing policy for this route.
                       properties:
                         clientSideWeightedRoundRobinPolicy:
-                          description: ClientSideWeightedRoundRobinPolicy contains
-                            configuration for a client side WRR LB policy.
+                          description: |-
+                            ClientSideWeightedRoundRobinPolicy configures the `ClientSideWeightedRoundRobin`
+                            load balancing strategy. It is ignored for other strategies.
                           properties:
                             blackoutPeriod:
                               description: |-
-                                A given endpoint must report load metrics continuously for at least
-                                this long before the endpoint weight will be used. This avoids
-                                churn when the set of endpoint addresses changes. Takes effect
-                                both immediately after we establish a connection to an endpoint and
-                                after weight_expiration_period has caused us to stop using the most
-                                recent load metrics.
+                                BlackoutPeriod is how long an endpoint must report load before its
+                                weight is used. It applies to new endpoints, and to endpoints whose
+                                weight expired and that start reporting again.
+                                Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                                If not specified, the default is 10s.
+                              pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
                               type: string
-                            enableOobLoadReport:
-                              description: Whether to enable out-of-band utilization
-                                reporting collection from the endpoints.
-                              type: boolean
                             errorUtilizationPenalty:
                               description: |-
-                                The multiplier used to adjust endpoint weights with the error rate
-                                calculated as eps/qps.
+                                ErrorUtilizationPenalty lowers the weight of endpoints that return errors.
+                                The error rate reported by the endpoint (`eps` divided by `rps_fractional`),
+                                multiplied by this value, is added to the endpoint's utilization.
+                                The endpoint must report `eps` (errors per second) for this to have an effect.
+                                The value must be zero or greater.
+                                If not specified, the default is 1.0. Set it to 0 to ignore errors.
+                              pattern: ^([0-9]+([.][0-9]+)?|[.][0-9]+)$
                               type: string
                             metricNamesForComputingUtilization:
                               description: |-
-                                By default, endpoint weight is computed based on the :ref:`application_utilization <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.application_utilization>` field reported by the endpoint.
-                                If that field is not set, then utilization will instead be computed by taking the max of the values of the metrics specified here.
-                                For map fields in the ORCA proto, the string will be of the form “<map_field_name>.<map_key>“. For example, the string “named_metrics.foo“ will mean to look for the key “foo“ in the ORCA :ref:`named_metrics <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.named_metrics>` field.
-                                If none of the specified metrics are present in the load report, then :ref:`cpu_utilization <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.cpu_utilization>` is used instead.
+                                MetricNamesForComputingUtilization lists the reported metrics used as
+                                the endpoint's utilization. The highest of the listed values is used.
+                                Examples: `cpu_utilization`, `mem_utilization`, `utilization.<key>`
+                                and `named_metrics.<key>`.
+                                If none of the listed metrics is reported, `application_utilization`
+                                is used, and if that is not reported either, `cpu_utilization` is used.
                               items:
                                 type: string
                               type: array
-                            oobReportingPeriod:
+                            oob:
                               description: |-
-                                Load reporting interval to request from the server. Note that the
-                                server may not provide reports as frequently as the client requests.
-                                Used only when enable_oob_load_report is true.
-                              type: string
+                                OOB enables out-of-band load reporting. When set, Envoy opens a separate
+                                long-lived gRPC stream to each endpoint and receives load reports on it,
+                                in addition to the reports in responses. Each endpoint must serve the ORCA
+                                gRPC service `xds.service.orca.v3.OpenRcaService` on the same port as
+                                its traffic. Don't enable this for endpoints that don't serve it.
+                              properties:
+                                reportingPeriod:
+                                  description: |-
+                                    ReportingPeriod is how often endpoints are asked to send load reports.
+                                    Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                                    If not specified, the default is 10s.
+                                  pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
+                                  type: string
+                              type: object
                             weightExpirationPeriod:
                               description: |-
-                                If a given endpoint has not reported load metrics in this long,
-                                then we stop using the reported weight. This ensures that we do
-                                not continue to use very stale weights. Once we stop using a stale
-                                value, if we later start seeing fresh reports again, the
-                                blackout_period applies.
+                                WeightExpirationPeriod is how long an endpoint's weight is used after
+                                its last load report. After that, the endpoint gets the median weight
+                                until it reports again.
+                                Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                                If not specified, the default is 3m.
+                              pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
                               type: string
                             weightUpdatePeriod:
-                              description: How often endpoint weights are recalculated.
+                              description: |-
+                                WeightUpdatePeriod is how often endpoint weights are recalculated.
+                                Values below 100ms are treated as 100ms.
+                                Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                                If not specified, the default is 1s.
+                              pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
                               type: string
                           type: object
                         requestHashPolicies:
@@ -7225,7 +7265,7 @@ spec:
                             Strategy specifies the policy used to balance requests
                             across the pool of backend pods. Valid policy names are
                             `Random`, `RoundRobin`, `WeightedLeastRequest`, `Cookie`,
-                            and `RequestHash`. If an unknown strategy name is specified
+                            `RequestHash` and `ClientSideWeightedRoundRobin`. If an unknown strategy name is specified
                             or no policy is supplied, the default `RoundRobin` policy
                             is used.
                           type: string
@@ -8064,52 +8104,72 @@ spec:
                       here.
                     properties:
                       clientSideWeightedRoundRobinPolicy:
-                        description: ClientSideWeightedRoundRobinPolicy contains configuration
-                          for a client side WRR LB policy.
+                        description: |-
+                          ClientSideWeightedRoundRobinPolicy configures the `ClientSideWeightedRoundRobin`
+                          load balancing strategy. It is ignored for other strategies.
                         properties:
                           blackoutPeriod:
                             description: |-
-                              A given endpoint must report load metrics continuously for at least
-                              this long before the endpoint weight will be used. This avoids
-                              churn when the set of endpoint addresses changes. Takes effect
-                              both immediately after we establish a connection to an endpoint and
-                              after weight_expiration_period has caused us to stop using the most
-                              recent load metrics.
+                              BlackoutPeriod is how long an endpoint must report load before its
+                              weight is used. It applies to new endpoints, and to endpoints whose
+                              weight expired and that start reporting again.
+                              Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                              If not specified, the default is 10s.
+                            pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
                             type: string
-                          enableOobLoadReport:
-                            description: Whether to enable out-of-band utilization
-                              reporting collection from the endpoints.
-                            type: boolean
                           errorUtilizationPenalty:
                             description: |-
-                              The multiplier used to adjust endpoint weights with the error rate
-                              calculated as eps/qps.
+                              ErrorUtilizationPenalty lowers the weight of endpoints that return errors.
+                              The error rate reported by the endpoint (`eps` divided by `rps_fractional`),
+                              multiplied by this value, is added to the endpoint's utilization.
+                              The endpoint must report `eps` (errors per second) for this to have an effect.
+                              The value must be zero or greater.
+                              If not specified, the default is 1.0. Set it to 0 to ignore errors.
+                            pattern: ^([0-9]+([.][0-9]+)?|[.][0-9]+)$
                             type: string
                           metricNamesForComputingUtilization:
                             description: |-
-                              By default, endpoint weight is computed based on the :ref:`application_utilization <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.application_utilization>` field reported by the endpoint.
-                              If that field is not set, then utilization will instead be computed by taking the max of the values of the metrics specified here.
-                              For map fields in the ORCA proto, the string will be of the form “<map_field_name>.<map_key>“. For example, the string “named_metrics.foo“ will mean to look for the key “foo“ in the ORCA :ref:`named_metrics <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.named_metrics>` field.
-                              If none of the specified metrics are present in the load report, then :ref:`cpu_utilization <envoy_v3_api_field_.xds.data.orca.v3.OrcaLoadReport.cpu_utilization>` is used instead.
+                              MetricNamesForComputingUtilization lists the reported metrics used as
+                              the endpoint's utilization. The highest of the listed values is used.
+                              Examples: `cpu_utilization`, `mem_utilization`, `utilization.<key>`
+                              and `named_metrics.<key>`.
+                              If none of the listed metrics is reported, `application_utilization`
+                              is used, and if that is not reported either, `cpu_utilization` is used.
                             items:
                               type: string
                             type: array
-                          oobReportingPeriod:
+                          oob:
                             description: |-
-                              Load reporting interval to request from the server. Note that the
-                              server may not provide reports as frequently as the client requests.
-                              Used only when enable_oob_load_report is true.
-                            type: string
+                              OOB enables out-of-band load reporting. When set, Envoy opens a separate
+                              long-lived gRPC stream to each endpoint and receives load reports on it,
+                              in addition to the reports in responses. Each endpoint must serve the ORCA
+                              gRPC service `xds.service.orca.v3.OpenRcaService` on the same port as
+                              its traffic. Don't enable this for endpoints that don't serve it.
+                            properties:
+                              reportingPeriod:
+                                description: |-
+                                  ReportingPeriod is how often endpoints are asked to send load reports.
+                                  Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                                  If not specified, the default is 10s.
+                                pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
+                                type: string
+                            type: object
                           weightExpirationPeriod:
                             description: |-
-                              If a given endpoint has not reported load metrics in this long,
-                              then we stop using the reported weight. This ensures that we do
-                              not continue to use very stale weights. Once we stop using a stale
-                              value, if we later start seeing fresh reports again, the
-                              blackout_period applies.
+                              WeightExpirationPeriod is how long an endpoint's weight is used after
+                              its last load report. After that, the endpoint gets the median weight
+                              until it reports again.
+                              Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                              If not specified, the default is 3m.
+                            pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
                             type: string
                           weightUpdatePeriod:
-                            description: How often endpoint weights are recalculated.
+                            description: |-
+                              WeightUpdatePeriod is how often endpoint weights are recalculated.
+                              Values below 100ms are treated as 100ms.
+                              Duration is expressed in the Go [Duration format](https://godoc.org/time#ParseDuration).
+                              If not specified, the default is 1s.
+                            pattern: ^(((\d*(\.\d*)?h)|(\d*(\.\d*)?m)|(\d*(\.\d*)?s)|(\d*(\.\d*)?ms)|(\d*(\.\d*)?us)|(\d*(\.\d*)?µs)|(\d*(\.\d*)?ns))+)$
                             type: string
                         type: object
                       requestHashPolicies:
@@ -8176,7 +8236,7 @@ spec:
                           Strategy specifies the policy used to balance requests
                           across the pool of backend pods. Valid policy names are
                           `Random`, `RoundRobin`, `WeightedLeastRequest`, `Cookie`,
-                          and `RequestHash`. If an unknown strategy name is specified
+                          `RequestHash` and `ClientSideWeightedRoundRobin`. If an unknown strategy name is specified
                           or no policy is supplied, the default `RoundRobin` policy
                           is used.
                         type: string

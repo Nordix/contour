@@ -32,7 +32,7 @@ spec:
             minWeightPercent: 10
 ```
 
-Slow start mode works only with `RoundRobin` and `WeightedLeastRequest` [load balancing strategies][2].
+Slow start mode works only with `RoundRobin`, `WeightedLeastRequest` and `ClientSideWeightedRoundRobin` [load balancing strategies][2].
 For more details see [Envoy documentation][1].
 
 [1]: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/load_balancing/slow_start

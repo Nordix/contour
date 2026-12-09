@@ -21,8 +21,9 @@ import (
 
 	envoy_config_cluster_v3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	envoy_config_core_v3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
-	client_side_weighted_round_robin_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3"
-	round_robin_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/round_robin/v3"
+	envoy_lb_policy_client_side_weighted_round_robin_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3"
+	envoy_lb_policy_common_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/common/v3"
+	envoy_lb_policy_round_robin_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/round_robin/v3"
 	envoy_upstream_http_v3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	envoy_type_v3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -54,7 +55,7 @@ func (e *EnvoyGen) Cluster(c *dag.Cluster) *envoy_config_cluster_v3.Cluster {
 	cluster.AltStatName = envoy.AltStatName(service)
 
 	var isLoadBalancingPolicy bool
-	cluster.LoadBalancingPolicy, isLoadBalancingPolicy = loadBalancingPolicy(c.LoadBalancerPolicy, c.LoadBalancerPolicyConfig)
+	cluster.LoadBalancingPolicy, isLoadBalancingPolicy = loadBalancingPolicy(c.LoadBalancerPolicy, c.LoadBalancerPolicyConfig, c.SlowStartConfig)
 	if !isLoadBalancingPolicy {
 		cluster.LbPolicy = lbPolicy(c.LoadBalancerPolicy)
 	}
@@ -121,7 +122,8 @@ func (e *EnvoyGen) Cluster(c *dag.Cluster) *envoy_config_cluster_v3.Cluster {
 
 	cluster.TypedExtensionProtocolOptions = protocolOptions(httpVersion, c.TimeoutPolicy.IdleConnectionTimeout, c.MaxRequestsPerConnection)
 
-	if c.SlowStartConfig != nil {
+	// With LoadBalancingPolicy, slow start is part of the policy config.
+	if c.SlowStartConfig != nil && !isLoadBalancingPolicy {
 		switch cluster.LbPolicy {
 		case envoy_config_cluster_v3.Cluster_LEAST_REQUEST:
 			cluster.LbConfig = &envoy_config_cluster_v3.Cluster_LeastRequestLbConfig_{
@@ -160,7 +162,7 @@ func (e *EnvoyGen) ExtensionCluster(ext *dag.ExtensionCluster) *envoy_config_clu
 	cluster.AltStatName = strings.ReplaceAll(cluster.Name, "/", "_")
 
 	var isLoadBalancingPolicy bool
-	cluster.LoadBalancingPolicy, isLoadBalancingPolicy = loadBalancingPolicy(ext.LoadBalancerPolicy, ext.LoadBalancerPolicyConfig)
+	cluster.LoadBalancingPolicy, isLoadBalancingPolicy = loadBalancingPolicy(ext.LoadBalancerPolicy, ext.LoadBalancerPolicyConfig, nil)
 	if !isLoadBalancingPolicy {
 		cluster.LbPolicy = lbPolicy(ext.LoadBalancerPolicy)
 	}
@@ -274,7 +276,9 @@ func lbPolicy(strategy string) envoy_config_cluster_v3.Cluster_LbPolicy {
 	}
 }
 
-func loadBalancingPolicy(strategy string, config *dag.LoadBalancerPolicyConfig) (*envoy_config_cluster_v3.LoadBalancingPolicy, bool) {
+// loadBalancingPolicy returns the LoadBalancingPolicy for strategies that are
+// configured with it instead of LbPolicy, and false for other strategies.
+func loadBalancingPolicy(strategy string, config *dag.LoadBalancerPolicyConfig, slowStart *dag.SlowStartConfig) (*envoy_config_cluster_v3.LoadBalancingPolicy, bool) {
 	var mainPolicy *envoy_config_cluster_v3.LoadBalancingPolicy_Policy
 	switch strategy {
 	case dag.LoadBalancerPolicyClientSideWeightedRoundRobin:
@@ -285,7 +289,7 @@ func loadBalancingPolicy(strategy string, config *dag.LoadBalancerPolicyConfig) 
 		mainPolicy = &envoy_config_cluster_v3.LoadBalancingPolicy_Policy{
 			TypedExtensionConfig: &envoy_config_core_v3.TypedExtensionConfig{
 				Name:        "envoy.load_balancing_policies.client_side_weighted_round_robin",
-				TypedConfig: protobuf.MustMarshalAny(loadBalancerPolicyConfigClientSideWeightedRoundRobinToPB(lbConfig)),
+				TypedConfig: protobuf.MustMarshalAny(clientSideWeightedRoundRobinConfig(lbConfig, slowStart)),
 			},
 		}
 	default:
@@ -295,7 +299,7 @@ func loadBalancingPolicy(strategy string, config *dag.LoadBalancerPolicyConfig) 
 	fallbackPolicy := &envoy_config_cluster_v3.LoadBalancingPolicy_Policy{
 		TypedExtensionConfig: &envoy_config_core_v3.TypedExtensionConfig{
 			Name:        "envoy.load_balancing_policies.round_robin",
-			TypedConfig: protobuf.MustMarshalAny(&round_robin_v3.RoundRobin{}),
+			TypedConfig: protobuf.MustMarshalAny(&envoy_lb_policy_round_robin_v3.RoundRobin{}),
 		},
 	}
 
@@ -304,16 +308,26 @@ func loadBalancingPolicy(strategy string, config *dag.LoadBalancerPolicyConfig) 
 	}, true
 }
 
-func loadBalancerPolicyConfigClientSideWeightedRoundRobinToPB(config *dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin) *client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin {
-	pb := &client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{}
+// defaultErrorUtilizationPenalty is the error utilization penalty used when
+// none is configured. Envoy documents 1.0 as the default, as does gRPC,
+// but Envoy uses 0 when the field is unset, so Contour sets it explicitly.
+const defaultErrorUtilizationPenalty = 1.0
+
+func clientSideWeightedRoundRobinConfig(config *dag.LoadBalancerPolicyConfigClientSideWeightedRoundRobin, slowStart *dag.SlowStartConfig) *envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin {
+	pb := &envoy_lb_policy_client_side_weighted_round_robin_v3.ClientSideWeightedRoundRobin{
+		ErrorUtilizationPenalty: wrapperspb.Float(defaultErrorUtilizationPenalty),
+	}
+	if slowStart != nil {
+		pb.SlowStartConfig = lbPolicySlowStartConfig(slowStart)
+	}
 	if config == nil {
 		return pb
 	}
-	if config.EnableOOBLoadReport != nil {
-		pb.EnableOobLoadReport = wrapperspb.Bool(*config.EnableOOBLoadReport)
-	}
-	if config.OOBReportingPeriod != nil {
-		pb.OobReportingPeriod = durationpb.New(*config.OOBReportingPeriod)
+	if config.OOB != nil {
+		pb.EnableOobLoadReport = wrapperspb.Bool(true)
+		if config.OOB.ReportingPeriod != nil {
+			pb.OobReportingPeriod = durationpb.New(*config.OOB.ReportingPeriod)
+		}
 	}
 	if config.BlackoutPeriod != nil {
 		pb.BlackoutPeriod = durationpb.New(*config.BlackoutPeriod)
@@ -433,6 +447,21 @@ func protocolOptions(explicitHTTPVersion HTTPVersionType, idleConnectionTimeout 
 
 	return map[string]*anypb.Any{
 		"envoy.extensions.upstreams.http.v3.HttpProtocolOptions": protobuf.MustMarshalAny(&options),
+	}
+}
+
+// lbPolicySlowStartConfig returns the slow start configuration used by
+// load balancing policy extensions.
+func lbPolicySlowStartConfig(slowStartConfig *dag.SlowStartConfig) *envoy_lb_policy_common_v3.SlowStartConfig {
+	return &envoy_lb_policy_common_v3.SlowStartConfig{
+		SlowStartWindow: durationpb.New(slowStartConfig.Window),
+		Aggression: &envoy_config_core_v3.RuntimeDouble{
+			DefaultValue: slowStartConfig.Aggression,
+			RuntimeKey:   "contour.slowstart.aggression",
+		},
+		MinWeightPercent: &envoy_type_v3.Percent{
+			Value: float64(slowStartConfig.MinWeightPercent),
+		},
 	}
 }
 

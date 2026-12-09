@@ -1656,12 +1656,12 @@ func TestLoadBalancerPolicyConfig(t *testing.T) {
 			expectedErr: false,
 		},
 		{
-			name:     "ClientSideWeightedRoundRobin: invalid oobReportingPeriod",
+			name:     "ClientSideWeightedRoundRobin: invalid oob.reportingPeriod",
 			strategy: "ClientSideWeightedRoundRobin",
 			policy: &contour_v1.LoadBalancerPolicy{
 				Strategy: "ClientSideWeightedRoundRobin",
 				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
-					OOBReportingPeriod: "invalid value",
+					OOB: &contour_v1.ClientSideWeightedRoundRobinOOBPolicy{ReportingPeriod: "invalid value"},
 				},
 			},
 			expectedConfig: nil,
@@ -1704,6 +1704,134 @@ func TestLoadBalancerPolicyConfig(t *testing.T) {
 			expectedErr:    true,
 		},
 		{
+			name:     "ClientSideWeightedRoundRobin: negative blackoutPeriod",
+			strategy: "ClientSideWeightedRoundRobin",
+			policy: &contour_v1.LoadBalancerPolicy{
+				Strategy: "ClientSideWeightedRoundRobin",
+				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+					BlackoutPeriod: "-1s",
+				},
+			},
+			expectedConfig: nil,
+			expectedErr:    true,
+		},
+		{
+			name:     "ClientSideWeightedRoundRobin: negative weightExpirationPeriod",
+			strategy: "ClientSideWeightedRoundRobin",
+			policy: &contour_v1.LoadBalancerPolicy{
+				Strategy: "ClientSideWeightedRoundRobin",
+				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+					WeightExpirationPeriod: "-1s",
+				},
+			},
+			expectedConfig: nil,
+			expectedErr:    true,
+		},
+		{
+			name:     "ClientSideWeightedRoundRobin: negative weightUpdatePeriod",
+			strategy: "ClientSideWeightedRoundRobin",
+			policy: &contour_v1.LoadBalancerPolicy{
+				Strategy: "ClientSideWeightedRoundRobin",
+				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+					WeightUpdatePeriod: "-1s",
+				},
+			},
+			expectedConfig: nil,
+			expectedErr:    true,
+		},
+		{
+			name:     "ClientSideWeightedRoundRobin: negative errorUtilizationPenalty",
+			strategy: "ClientSideWeightedRoundRobin",
+			policy: &contour_v1.LoadBalancerPolicy{
+				Strategy: "ClientSideWeightedRoundRobin",
+				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+					ErrorUtilizationPenalty: "-1",
+				},
+			},
+			expectedConfig: nil,
+			expectedErr:    true,
+		},
+		{
+			name:     "ClientSideWeightedRoundRobin: NaN errorUtilizationPenalty",
+			strategy: "ClientSideWeightedRoundRobin",
+			policy: &contour_v1.LoadBalancerPolicy{
+				Strategy: "ClientSideWeightedRoundRobin",
+				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+					ErrorUtilizationPenalty: "NaN",
+				},
+			},
+			expectedConfig: nil,
+			expectedErr:    true,
+		},
+		{
+			name:     "ClientSideWeightedRoundRobin: infinite errorUtilizationPenalty",
+			strategy: "ClientSideWeightedRoundRobin",
+			policy: &contour_v1.LoadBalancerPolicy{
+				Strategy: "ClientSideWeightedRoundRobin",
+				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+					ErrorUtilizationPenalty: "Inf",
+				},
+			},
+			expectedConfig: nil,
+			expectedErr:    true,
+		},
+		{
+			name:     "ClientSideWeightedRoundRobin: negative oob.reportingPeriod",
+			strategy: "ClientSideWeightedRoundRobin",
+			policy: &contour_v1.LoadBalancerPolicy{
+				Strategy: "ClientSideWeightedRoundRobin",
+				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+					OOB: &contour_v1.ClientSideWeightedRoundRobinOOBPolicy{ReportingPeriod: "-1s"},
+				},
+			},
+			expectedConfig: nil,
+			expectedErr:    true,
+		},
+		{
+			name:     "ClientSideWeightedRoundRobin: oob without reportingPeriod",
+			strategy: "ClientSideWeightedRoundRobin",
+			policy: &contour_v1.LoadBalancerPolicy{
+				Strategy: "ClientSideWeightedRoundRobin",
+				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+					OOB: &contour_v1.ClientSideWeightedRoundRobinOOBPolicy{},
+				},
+			},
+			expectedConfig: &LoadBalancerPolicyConfig{
+				ClientSideWeightedRoundRobin: &LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
+					OOB: &ClientSideWeightedRoundRobinOOB{},
+				},
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "ClientSideWeightedRoundRobin: zero errorUtilizationPenalty",
+			strategy: "ClientSideWeightedRoundRobin",
+			policy: &contour_v1.LoadBalancerPolicy{
+				Strategy: "ClientSideWeightedRoundRobin",
+				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+					ErrorUtilizationPenalty: "0",
+				},
+			},
+			expectedConfig: &LoadBalancerPolicyConfig{
+				ClientSideWeightedRoundRobin: &LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
+					ErrorUtilizationPenalty: ptr.To(float32(0)),
+				},
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "ClientSideWeightedRoundRobin config with another strategy is ignored",
+			strategy: "RoundRobin",
+			policy: &contour_v1.LoadBalancerPolicy{
+				Strategy: "RoundRobin",
+				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+					BlackoutPeriod: "invalid value",
+				},
+			},
+			expectedConfig: nil,
+			expectedErr:    false,
+		},
+		{
 			name:     "ClientSideWeightedRoundRobin: invalid errorUtilizationPenalty",
 			strategy: "ClientSideWeightedRoundRobin",
 			policy: &contour_v1.LoadBalancerPolicy{
@@ -1721,8 +1849,7 @@ func TestLoadBalancerPolicyConfig(t *testing.T) {
 			policy: &contour_v1.LoadBalancerPolicy{
 				Strategy: "ClientSideWeightedRoundRobin",
 				ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
-					EnableOOBLoadReport:                ptr.To(true),
-					OOBReportingPeriod:                 "30s",
+					OOB:                                &contour_v1.ClientSideWeightedRoundRobinOOBPolicy{ReportingPeriod: "30s"},
 					BlackoutPeriod:                     "40s",
 					WeightExpirationPeriod:             "50s",
 					WeightUpdatePeriod:                 "1m",
@@ -1732,8 +1859,7 @@ func TestLoadBalancerPolicyConfig(t *testing.T) {
 			},
 			expectedConfig: &LoadBalancerPolicyConfig{
 				ClientSideWeightedRoundRobin: &LoadBalancerPolicyConfigClientSideWeightedRoundRobin{
-					EnableOOBLoadReport:                ptr.To(true),
-					OOBReportingPeriod:                 ptr.To(30 * time.Second),
+					OOB:                                &ClientSideWeightedRoundRobinOOB{ReportingPeriod: ptr.To(30 * time.Second)},
 					BlackoutPeriod:                     ptr.To(40 * time.Second),
 					WeightExpirationPeriod:             ptr.To(50 * time.Second),
 					WeightUpdatePeriod:                 ptr.To(1 * time.Minute),

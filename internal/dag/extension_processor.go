@@ -159,8 +159,11 @@ func (p *ExtensionServiceProcessor) buildExtensionService(
 	lbPolicyConfig, err := loadBalancerPolicyConfig(lbPolicy, ext.Spec.LoadBalancerPolicy)
 	if err != nil {
 		validCondition.AddErrorf(contour_v1.ConditionTypeSpecError, "LoadBalancerPolicyInvalid",
-			"loadBalancerPolicy processing failed with error: %s", err)
+			"spec.loadBalancerPolicy is invalid: %s", err)
+		return nil
 	}
+	warnIgnoredClientSideWeightedRoundRobinPolicy(validCondition, contour_v1.ConditionTypeSpecError,
+		".Spec.LoadBalancerPolicy.ClientSideWeightedRoundRobinPolicy", lbPolicy, ext.Spec.LoadBalancerPolicy)
 	extension.LoadBalancerPolicyConfig = lbPolicyConfig
 
 	// Timeouts are specified above the cluster (e.g.

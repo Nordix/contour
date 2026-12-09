@@ -4875,8 +4875,95 @@ func TestDAGStatus(t *testing.T) {
 				WithError(
 					contour_v1.ConditionTypeServiceError,
 					"SlowStartInvalid",
-					"slow start is only supported with RoundRobin or WeightedLeastRequest load balancer strategy",
+					"slow start is only supported with RoundRobin, WeightedLeastRequest or ClientSideWeightedRoundRobin load balancer strategy",
 				),
+		},
+	})
+
+	cswrrProxy := func(name string, lbp *contour_v1.LoadBalancerPolicy, slowStart *contour_v1.SlowStartPolicy) *contour_v1.HTTPProxy {
+		return &contour_v1.HTTPProxy{
+			ObjectMeta: meta_v1.ObjectMeta{
+				Namespace: "roots",
+				Name:      name,
+			},
+			Spec: contour_v1.HTTPProxySpec{
+				VirtualHost: &contour_v1.VirtualHost{
+					Fqdn: "www.example.com",
+				},
+				Routes: []contour_v1.Route{{
+					LoadBalancerPolicy: lbp,
+					Services: []contour_v1.Service{{
+						Name:            "home",
+						Port:            8080,
+						SlowStartPolicy: slowStart,
+					}},
+				}},
+			},
+		}
+	}
+
+	// proxyWithCSWRRSlowStart is valid: slow start is supported with ClientSideWeightedRoundRobin.
+	proxyWithCSWRRSlowStart := cswrrProxy("cswrr-slow-start",
+		&contour_v1.LoadBalancerPolicy{Strategy: LoadBalancerPolicyClientSideWeightedRoundRobin},
+		&contour_v1.SlowStartPolicy{Window: "5s"})
+
+	run(t, "Slow start with ClientSideWeightedRoundRobin load balancer strategy", testcase{
+		objs: []any{
+			proxyWithCSWRRSlowStart,
+			fixture.ServiceRootsHome,
+		},
+		want: map[types.NamespacedName]contour_v1.DetailedCondition{
+			k8s.NamespacedNameOf(proxyWithCSWRRSlowStart): fixture.NewValidCondition().Valid(),
+		},
+	})
+
+	// proxyWithInvalidCSWRRPolicy is invalid because the blackout period is negative.
+	proxyWithInvalidCSWRRPolicy := cswrrProxy("cswrr-invalid",
+		&contour_v1.LoadBalancerPolicy{
+			Strategy: LoadBalancerPolicyClientSideWeightedRoundRobin,
+			ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+				BlackoutPeriod: "-1s",
+			},
+		}, nil)
+
+	run(t, "ClientSideWeightedRoundRobin with invalid policy", testcase{
+		objs: []any{
+			proxyWithInvalidCSWRRPolicy,
+			fixture.ServiceRootsHome,
+		},
+		want: map[types.NamespacedName]contour_v1.DetailedCondition{
+			k8s.NamespacedNameOf(proxyWithInvalidCSWRRPolicy): fixture.NewValidCondition().
+				WithError(
+					contour_v1.ConditionTypeRouteError,
+					"LoadBalancerPolicyInvalid",
+					`route.loadBalancerPolicy is invalid: invalid blackoutPeriod "-1s": must not be negative`,
+				),
+		},
+	})
+
+	// proxyWithIgnoredCSWRRPolicy has a ClientSideWeightedRoundRobin policy with another strategy.
+	proxyWithIgnoredCSWRRPolicy := cswrrProxy("cswrr-ignored",
+		&contour_v1.LoadBalancerPolicy{
+			Strategy: LoadBalancerPolicyRoundRobin,
+			ClientSideWeightedRoundRobinPolicy: &contour_v1.LoadBalancerPolicyClientSideWeightedRoundRobinPolicy{
+				BlackoutPeriod: "5s",
+			},
+		}, nil)
+
+	ignoredCSWRRPolicyCondition := fixture.NewValidCondition().Valid()
+	ignoredCSWRRPolicyCondition.AddWarning(
+		contour_v1.ConditionTypeRouteError,
+		"IgnoredField",
+		`ignoring field "route.loadBalancerPolicy.clientSideWeightedRoundRobinPolicy"; it is used only with the ClientSideWeightedRoundRobin load balancer strategy`,
+	)
+
+	run(t, "ClientSideWeightedRoundRobin policy with another strategy", testcase{
+		objs: []any{
+			proxyWithIgnoredCSWRRPolicy,
+			fixture.ServiceRootsHome,
+		},
+		want: map[types.NamespacedName]contour_v1.DetailedCondition{
+			k8s.NamespacedNameOf(proxyWithIgnoredCSWRRPolicy): ignoredCSWRRPolicyCondition,
 		},
 	})
 
